@@ -1,0 +1,15 @@
+.git
+.gitignore
+.netlify
+.netlifyignore
+.env
+.env.*
+- Statements/
+- Factsheets/
+*.pdf
+dashboard/
+docs/
+netlify/
+__pycache__/
+*.pyc
+.DS_Store
