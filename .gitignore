@@ -1,0 +1,11 @@
+.netlify
+.env
+.env.*
+node_modules
+__pycache__/
+*.pyc
+.DS_Store
+- Statements/
+- Factsheets/
+*.pdf
+dashboard/

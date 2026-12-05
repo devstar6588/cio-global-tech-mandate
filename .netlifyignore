@@ -1,0 +1,12 @@
+- Statements/
+- Factsheets/
+*.pdf
+*.py
+dashboard/
+netlify_release/
+.netlify
+.env
+.env.*
+node_modules
+__pycache__/
+.DS_Store
