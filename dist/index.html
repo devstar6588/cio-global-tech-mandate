@@ -19,7 +19,7 @@
 
   <script>
     
-    // Artifact v2 (6 tabs + 90-day Daily Portfolio)
+    // Artifact v3 (6 tabs + 90-day Daily Portfolio + S&P 500 & NASDAQ 100 Benchmarks)
     (function(){
       const cs = getComputedStyle(document.documentElement);
       if (!cs.getPropertyValue('--background').trim()) {
@@ -77,7 +77,12 @@
       // Daily Portfolio tab state
       dailySelectedIdx: null, // defaults to latest day
       dailyMonthFilter: 'ALL',
-      dailyTradesOnly: false
+      dailyTradesOnly: false,
+      // Movers & Data Sources tab state
+      moverThreshold: 3, // 3 | 5 | 0
+      moverScope: 'Active', // 'Active' | 'ALL'
+      moverDirection: 'ALL', // 'ALL' | 'UP' | 'DOWN'
+      moverSortBy: 'absPct' // 'absPct' | 'absUSD' | 'gainers' | 'decliners'
     };
 
     // Formatting Helpers
@@ -2394,6 +2399,313 @@
     }
 
     // =========================================================================
+    // TAB 4: MARKET MOVERS & UPDATED DATA SOURCES
+    // =========================================================================
+    function renderMoversTab(derived) {
+      const allList = Object.values(derived.tickers);
+      const activeList = allList.filter(t => t.status === 'Active');
+
+      // Compute estimated 1-day portfolio dollar impact per holding: MV * pct / (100 + pct)
+      const enriched = allList.map(t => {
+        const p = t.derivedPos;
+        const pct = Number(p.effDayChangePct) || 0;
+        const estDayUSD = t.status === 'Active' && (100 + pct) > 0
+          ? +(p.liveMVUSD * (pct / (100 + pct))).toFixed(2)
+          : 0;
+        // Sort news descending by date so newest catalyst always leads
+        const sortedNews = [...(t.news || [])].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        return Object.assign({}, t, { estDayUSD, sortedNews });
+      });
+
+      const activeEnriched = enriched.filter(t => t.status === 'Active');
+      const upCount = activeEnriched.filter(t => t.derivedPos.effDayChangePct > 0).length;
+      const downCount = activeEnriched.filter(t => t.derivedPos.effDayChangePct < 0).length;
+      const flatCount = activeEnriched.length - upCount - downCount;
+      const largeCount3 = activeEnriched.filter(t => Math.abs(t.derivedPos.effDayChangePct) >= 3).length;
+      const largeCount5 = activeEnriched.filter(t => Math.abs(t.derivedPos.effDayChangePct) >= 5).length;
+      const estTotalDayUSD = +activeEnriched.reduce((s, t) => s + t.estDayUSD, 0).toFixed(2);
+      const estTotalDayPct = derived.liveTotalNavUSD > 0 ? +((estTotalDayUSD / (derived.liveTotalNavUSD - estTotalDayUSD)) * 100).toFixed(2) : 0;
+
+      const bestActive = [...activeEnriched].sort((a, b) => b.derivedPos.effDayChangePct - a.derivedPos.effDayChangePct)[0];
+      const worstActive = [...activeEnriched].sort((a, b) => a.derivedPos.effDayChangePct - b.derivedPos.effDayChangePct)[0];
+
+      // Filter spotlight movers
+      const scopePool = state.moverScope === 'Active' ? activeEnriched : enriched;
+      let filteredMovers = scopePool.filter(t => {
+        const pct = t.derivedPos.effDayChangePct;
+        if (state.moverThreshold > 0 && Math.abs(pct) < state.moverThreshold) return false;
+        if (state.moverDirection === 'UP' && pct <= 0) return false;
+        if (state.moverDirection === 'DOWN' && pct >= 0) return false;
+        return true;
+      });
+
+      filteredMovers.sort((a, b) => {
+        if (state.moverSortBy === 'absUSD') return Math.abs(b.estDayUSD) - Math.abs(a.estDayUSD);
+        if (state.moverSortBy === 'gainers') return b.derivedPos.effDayChangePct - a.derivedPos.effDayChangePct;
+        if (state.moverSortBy === 'decliners') return a.derivedPos.effDayChangePct - b.derivedPos.effDayChangePct;
+        return Math.abs(b.derivedPos.effDayChangePct) - Math.abs(a.derivedPos.effDayChangePct);
+      });
+
+      const isHttp = window.location.protocol.startsWith('http');
+      const liveSyncedNote = state.liveSyncStatus || '04 Dec 2026 Market Close (Verified Snapshot)';
+
+      const dataSources = [
+        {
+          category: 'Live Market Prices & FX',
+          source: 'Yahoo Finance Chart API (v8/finance/chart) via /api/live-prices',
+          asOf: liveSyncedNote,
+          coverage: '49 Equities/ETFs + EUR/USD, HKD/USD, JPY/USD',
+          status: isHttp ? 'Live Refresh Ready' : '04 Dec Snapshot'
+        },
+        {
+          category: 'Daily Prices & Benchmarks',
+          source: 'Yahoo Finance Daily OHLCV + S&P 500 (^GSPC) & NASDAQ 100 (^NDX)',
+          asOf: '03 Aug 2026 – 04 Dec 2026 (90 Trading Days)',
+          coverage: 'All 49 tickers (split-calibrated for 8035.T 5:1 & SNDK 8:1), 3 FX pairs & 2 benchmarks',
+          status: 'Reconciled to Statements'
+        },
+        {
+          category: 'Client Monthly eStatements',
+          source: 'Standard Chartered Private Bank eStatements (5 PDFs: Apr, Aug–Nov 2026)',
+          asOf: '30 Nov 2026 Official Statement Close',
+          coverage: '38 Active + 11 Exited positions, 131 trades/splits, 21 net dividends ($347.72), Q3 fee + 9% GST',
+          status: '100% Penny-Reconciled'
+        },
+        {
+          category: 'Monthly Strategy Factsheets',
+          source: 'CIO Global Technology Equity Monthly Factsheets (7 PDFs: Apr–Oct 2026)',
+          asOf: '31 Oct 2026 Composite Close',
+          coverage: 'ITD Gross +24.5% / Net +24.0% vs +13.4% MSCI ACWI Growth, AUM $373.6M, Fwd P/E, ROE, PM notes',
+          status: 'Verified'
+        },
+        {
+          category: 'Mandate Strategy Pitch Book',
+          source: 'Pitch Book_CIO Global Tech_March 2026.pdf',
+          asOf: 'March 2026 (Updated with Oct 2026 Fee Waivers & Daily Dealing)',
+          coverage: 'SCB 70-20-10 framework, Tech Cycle Playbook, 10Y drawdowns (+19.8% 6M rebound), stress tests & team',
+          status: 'Verified'
+        },
+        {
+          category: 'Fundamentals, Consensus & News',
+          source: 'Q3/Q4 2026 Earnings Filings, Consensus Targets & Price-Sensitive News Feed',
+          asOf: '04–05 Dec 2026',
+          coverage: 'Market Cap/AUM, Revenue/Margins/ROE, Fwd & Trailing P/E, Buy/Hold/Sell ratings & dated catalysts (49 tickers)',
+          status: 'Updated'
+        }
+      ];
+
+      return `
+        <div class="space-y-4">
+          <!-- SECTION 1: UPDATED DATA SOURCES & PROVENANCE -->
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] pb-3">
+              <div>
+                <h2 class="text-sm font-semibold">1. Updated Data Sources &amp; Reconciliation Status</h2>
+                <p class="text-xs text-[var(--muted-foreground)]">Complete provenance of strategy documents, official monthly statements, daily historical prices, benchmarks, and live market feeds</p>
+              </div>
+              <div class="flex items-center gap-2 text-xs">
+                <span class="px-2.5 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)] text-[var(--muted-foreground)]">Last Dataset Build: <strong class="text-[var(--foreground)]">05 Dec 2026</strong></span>
+                <button onclick="syncLivePrices()" ${state.isSyncing ? 'disabled' : ''} class="px-3 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90">
+                  ${state.isSyncing ? 'Syncing...' : (isHttp ? 'Refresh Live Yahoo Finance' : 'Snapshot: 04 Dec Close')}
+                </button>
+              </div>
+            </div>
+
+            <div class="w-full overflow-x-auto">
+              <table class="w-full text-xs border-collapse min-w-[820px]">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)] text-left">
+                    <th class="py-2 pr-3 font-semibold">Data Domain</th>
+                    <th class="py-2 px-3 font-semibold">Primary Source / Feed</th>
+                    <th class="py-2 px-3 font-semibold">Latest As-Of / Freshness</th>
+                    <th class="py-2 px-3 font-semibold">Coverage &amp; Key Metrics</th>
+                    <th class="py-2 pl-3 text-right font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border)]">
+                  ${dataSources.map(ds => `
+                    <tr class="hover:bg-[var(--content)]">
+                      <td class="py-2 pr-3 font-semibold whitespace-nowrap">${esc(ds.category)}</td>
+                      <td class="py-2 px-3">${esc(ds.source)}</td>
+                      <td class="py-2 px-3 text-[var(--muted-foreground)]">${esc(ds.asOf)}</td>
+                      <td class="py-2 px-3 text-[var(--muted-foreground)]">${esc(ds.coverage)}</td>
+                      <td class="py-2 pl-3 text-right whitespace-nowrap">
+                        <span class="px-2 py-0.5 rounded border border-[var(--success)] text-[var(--success)] font-medium">${esc(ds.status)}</span>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- SECTION 2: LATEST DAILY CHANGE & NEWS IMPACTING LARGE PRICE MOVERS -->
+          <div class="space-y-3">
+            <!-- Daily Breadth KPI Strip -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+                <div class="text-xs text-[var(--muted-foreground)]">Latest Session Breadth (38 Active)</div>
+                <div class="text-lg font-bold tabular-nums mt-1">
+                  <span class="text-[var(--success)]">${upCount} Up</span> · <span class="text-[var(--error)]">${downCount} Down</span>${flatCount ? ` · ${flatCount} Flat` : ''}
+                </div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-1">As of 04 Dec 2026 Close</div>
+              </div>
+              <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+                <div class="text-xs text-[var(--muted-foreground)]">Est. 1-Day Active Equity Move</div>
+                <div class="text-lg font-bold tabular-nums mt-1 ${pnlColorClass(estTotalDayUSD)}">${fmtSignedUSD(estTotalDayUSD)}</div>
+                <div class="text-xs tabular-nums mt-1 ${pnlColorClass(estTotalDayPct)}">${fmtPct(estTotalDayPct)} estimated 1D NAV impact</div>
+              </div>
+              <div class="bg-[var(--card)] border border-[var(--warning)] rounded-xl p-3.5">
+                <div class="text-xs text-[var(--muted-foreground)]">Large Movers Alert (Active)</div>
+                <div class="text-lg font-bold tabular-nums text-[var(--warning)] mt-1">${largeCount3} (≥3%) · ${largeCount5} (≥5%)</div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-1">High-volatility AI semi &amp; cyber moves</div>
+              </div>
+              <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+                <div class="text-xs text-[var(--muted-foreground)]">Top Active Daily Gainer</div>
+                <div class="text-lg font-bold tabular-nums text-[var(--success)] mt-1">
+                  <button onclick="openTickerView('${bestActive.ticker}')" class="hover:underline">${esc(bestActive.ticker)} ${fmtPct(bestActive.derivedPos.effDayChangePct)}</button>
+                </div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-1">1D Impact: ${fmtSignedUSD(bestActive.estDayUSD, 0)} (Wt ${bestActive.derivedPos.liveWeightPct.toFixed(2)}%)</div>
+              </div>
+              <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+                <div class="text-xs text-[var(--muted-foreground)]">Largest Active Daily Decliner</div>
+                <div class="text-lg font-bold tabular-nums text-[var(--error)] mt-1">
+                  <button onclick="openTickerView('${worstActive.ticker}')" class="hover:underline">${esc(worstActive.ticker)} ${fmtPct(worstActive.derivedPos.effDayChangePct)}</button>
+                </div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-1">1D Impact: ${fmtSignedUSD(worstActive.estDayUSD, 0)} (Wt ${worstActive.derivedPos.liveWeightPct.toFixed(2)}%)</div>
+              </div>
+            </div>
+
+            <!-- Large Movers Filter Controls -->
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-semibold mr-1">2. Large Price Movers &amp; Impacting News:</span>
+                ${[
+                  [3, 'Large Movers (≥ |3%|)'],
+                  [5, 'Major Movers (≥ |5%|)'],
+                  [0, 'All Holdings']
+                ].map(([th, lbl]) => `
+                  <button onclick="state.moverThreshold=${th};renderApp()" class="px-2.5 py-1 rounded-lg border font-medium ${state.moverThreshold === th ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">${lbl}</button>
+                `).join('')}
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <select onchange="state.moverScope=this.value;renderApp()" class="px-2.5 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+                  <option value="Active" ${state.moverScope === 'Active' ? 'selected' : ''}>Active Holdings (38)</option>
+                  <option value="ALL" ${state.moverScope === 'ALL' ? 'selected' : ''}>All 49 (Incl. Exited)</option>
+                </select>
+                <select onchange="state.moverDirection=this.value;renderApp()" class="px-2.5 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+                  <option value="ALL" ${state.moverDirection === 'ALL' ? 'selected' : ''}>All Directions</option>
+                  <option value="UP" ${state.moverDirection === 'UP' ? 'selected' : ''}>Gainers Only</option>
+                  <option value="DOWN" ${state.moverDirection === 'DOWN' ? 'selected' : ''}>Decliners Only</option>
+                </select>
+                <select onchange="state.moverSortBy=this.value;renderApp()" class="px-2.5 py-1 rounded-lg bg-[var(--content)] border border-[var(--border)]">
+                  <option value="absPct" ${state.moverSortBy === 'absPct' ? 'selected' : ''}>Sort: Largest |Day %|</option>
+                  <option value="absUSD" ${state.moverSortBy === 'absUSD' ? 'selected' : ''}>Sort: Largest |1D $| Impact</option>
+                  <option value="gainers" ${state.moverSortBy === 'gainers' ? 'selected' : ''}>Sort: Top Gainers</option>
+                  <option value="decliners" ${state.moverSortBy === 'decliners' ? 'selected' : ''}>Sort: Top Decliners</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Spotlight Cards: Large Movers + Price-Sensitive News Catalysts -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              ${filteredMovers.length ? filteredMovers.map(t => {
+                const p = t.derivedPos;
+                const isUp = p.effDayChangePct >= 0;
+                const topNews = t.sortedNews.slice(0, 2);
+                return `
+                  <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2.5">
+                    <div class="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border)] pb-2.5">
+                      <div class="space-y-0.5 min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <button onclick="openTickerView('${t.ticker}')" class="text-sm font-bold hover:text-[var(--primary)]">${esc(t.ticker)} — ${esc(t.name)} →</button>
+                          ${scbBadge(t.scbBucket)}
+                          ${t.status === 'Exited' ? '<span class="px-1.5 py-0.5 rounded text-xs border border-[var(--border)] text-[var(--muted-foreground)]">Exited</span>' : ''}
+                        </div>
+                        <div class="text-xs text-[var(--muted-foreground)] tabular-nums">
+                          ${esc(t.subIndustry)} · Live Wt: <strong>${p.liveWeightPct.toFixed(2)}%</strong> · Dec MTD: <strong class="${pnlColorClass(p.decChangePct)}">${t.status === 'Active' ? fmtPct(p.decChangePct, 1) : 'Exited'}</strong>
+                        </div>
+                      </div>
+
+                      <div class="text-right tabular-nums shrink-0">
+                        <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold text-xs ${isUp ? 'bg-[var(--success)]/15 text-[var(--success)] border border-[var(--success)]' : 'bg-[var(--error)]/15 text-[var(--error)] border border-[var(--error)]'}">
+                          ${fmtPct(p.effDayChangePct)} Day
+                        </div>
+                        <div class="text-xs text-[var(--muted-foreground)] mt-1">
+                          Px: <strong>${fmtLocal(p.effPrice, t.ccy)}</strong>${t.status === 'Active' ? ` · 1D: <strong class="${pnlColorClass(t.estDayUSD)}">${fmtSignedUSD(t.estDayUSD, 0)}</strong>` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Impacting Price-Sensitive News -->
+                    <div class="space-y-2">
+                      ${topNews.map(n => `
+                        <div class="p-2.5 rounded-lg bg-[var(--content)] border border-[var(--border)] space-y-1">
+                          <div class="flex items-center gap-2 text-xs">
+                            <span class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--primary)] font-semibold shrink-0">${esc(n.date)}</span>
+                            <span class="font-semibold text-[var(--foreground)]">${esc(n.headline)}</span>
+                          </div>
+                          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${esc(n.impact)}</p>
+                        </div>
+                      `).join('')}
+                    </div>
+                  </div>
+                `;
+              }).join('') : `
+                <div class="lg:col-span-2 bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-xs text-[var(--muted-foreground)]">
+                  No holdings match the current daily move threshold/direction filter. Try selecting "All Holdings" or "All Directions".
+                </div>
+              `}
+            </div>
+
+            <!-- Compact Full Daily Change Table (All 38 Active Holdings) -->
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-2">
+                <h3 class="text-sm font-semibold">Complete Active Holdings Daily Change Summary (38 Holdings, Sorted by |Day %|)</h3>
+                <span class="text-xs text-[var(--muted-foreground)]">Click any ticker to open its full P&amp;L, financials, PM notes, and news view</span>
+              </div>
+              <div class="w-full overflow-x-auto max-h-[420px] overflow-y-auto">
+                <table class="w-full text-xs tabular-nums border-collapse min-w-[880px]">
+                  <thead class="sticky top-0 bg-[var(--card)]">
+                    <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)] text-left">
+                      <th class="py-2 pr-2">Ticker</th>
+                      <th class="py-2 px-2">SCB</th>
+                      <th class="py-2 px-2 text-right">Live Price</th>
+                      <th class="py-2 px-2 text-right">Latest Day %</th>
+                      <th class="py-2 px-2 text-right">Est. 1D $ Impact</th>
+                      <th class="py-2 px-2 text-right">Live Wt %</th>
+                      <th class="py-2 pl-2">Latest Catalyst / Price-Sensitive Headline</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-[var(--border)]">
+                    ${[...activeEnriched].sort((a, b) => Math.abs(b.derivedPos.effDayChangePct) - Math.abs(a.derivedPos.effDayChangePct)).map(t => {
+                      const p = t.derivedPos;
+                      const lead = t.sortedNews[0] || { date: '', headline: '' };
+                      return `
+                        <tr class="hover:bg-[var(--content)]">
+                          <td class="py-1.5 pr-2 whitespace-nowrap"><button onclick="openTickerView('${t.ticker}')" class="font-bold hover:text-[var(--primary)]">${esc(t.ticker)} →</button></td>
+                          <td class="py-1.5 px-2">${scbBadge(t.scbBucket)}</td>
+                          <td class="py-1.5 px-2 text-right">${fmtLocal(p.effPrice, t.ccy)}</td>
+                          <td class="py-1.5 px-2 text-right font-bold ${pnlColorClass(p.effDayChangePct)}">${fmtPct(p.effDayChangePct)}</td>
+                          <td class="py-1.5 px-2 text-right font-semibold ${pnlColorClass(t.estDayUSD)}">${fmtSignedUSD(t.estDayUSD, 0)}</td>
+                          <td class="py-1.5 px-2 text-right">${p.liveWeightPct.toFixed(2)}%</td>
+                          <td class="py-1.5 pl-2 text-[var(--muted-foreground)]">
+                            <span class="font-mono text-[var(--primary)] mr-1">[${esc(lead.date)}]</span>${esc(lead.headline)}
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
     // ROOT SHELL & RENDERER
     // =========================================================================
     function renderApp() {
@@ -2411,6 +2723,7 @@
         { id: 'overview', label: 'Mandate Overview' },
         { id: 'live', label: 'Live Portfolio View' },
         { id: 'daily', label: 'Daily Portfolio' },
+        { id: 'movers', label: 'Movers & Data Sources' },
         { id: 'ticker', label: `Ticker Deep-Dive (${allSortedTickers.length})` },
         { id: 'strategy', label: 'Pitch Book & Playbook' },
         { id: 'statements', label: 'Statements & Audit Ledger' }
@@ -2420,6 +2733,7 @@
       if (state.activeTab === 'overview') bodyHTML = renderOverviewTab(derived);
       else if (state.activeTab === 'live') bodyHTML = renderLiveTab(derived);
       else if (state.activeTab === 'daily') bodyHTML = renderDailyTab(derived);
+      else if (state.activeTab === 'movers') bodyHTML = renderMoversTab(derived);
       else if (state.activeTab === 'ticker') bodyHTML = renderTickerTab(derived);
       else if (state.activeTab === 'strategy') bodyHTML = renderStrategyTab(derived);
       else if (state.activeTab === 'statements') bodyHTML = renderStatementsTab(derived);
